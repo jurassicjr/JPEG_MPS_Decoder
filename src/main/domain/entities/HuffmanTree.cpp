@@ -5,6 +5,8 @@
 #include <ostream>
 #include <sstream>
 
+#include <stdexcept>
+
 HuffmanTree::HuffmanTree(const uint8_t table_class, const uint8_t table_id,
                          const std::array<uint8_t, 16> lengths) : table_class_(table_class), table_id_(table_id),
                                                                   lengths_(lengths) {
@@ -65,38 +67,40 @@ unsigned int HuffmanTree::get_code_length() const {
     return code_length_;
 }
 
-void HuffmanTree::construct_huffman_tree() const {
-    root_->insert_left_child(0x00);
-    root_->insert_right_child(0x00);
-    HuffmanTreeNode *left_most = root_->get_left();
+uint8_t HuffmanTree::get_table_class() const {
+    return table_class_;
+}
 
-    for (int i = 0; i < 16; i++) {
-        HuffmanTreeNode *current = left_most;
-        if (lengths_[i] == 0) {
-            while (current != nullptr) {
-                current->insert_right_child(0x00);
-                current->insert_left_child(0x00);
-                current = current->get_right_level_node();
-            }
-            left_most = left_most->get_left();
-        } else {
-            for (auto& symbol: symbols_[i]) {
-                left_most->set_value(symbol);
-                left_most = left_most->get_right_level_node();
-            }
-            left_most->insert_left_child(0x00);
-            left_most->insert_right_child(0x00);
-            current = left_most->get_right_level_node();
-            left_most = left_most->get_left();
-            while (current != nullptr) {
-                current->insert_right_child(0x00);
-                current->insert_left_child(0x00);
-                current = current->get_right_level_node();
-            }
+uint8_t HuffmanTree::get_table_id() const {
+    return table_id_;
+}
 
+uint8_t HuffmanTree::decode_symbol(BitStream &bit_stream) const {
+    uint32_t code = 0;
+    for (uint32_t len = 1; len <= 16; ++len) {
+        code = (code << 1U) | bit_stream.get_bit();
+        const uint32_t key = (len << 16U) | code;
+        if (const auto it = canonical_lookup_.find(key); it != canonical_lookup_.end()) {
+            return it->second;
         }
     }
-   // this->print_three();
+    throw std::runtime_error("HuffmanTree: failed to decode symbol");
+}
+
+void HuffmanTree::construct_huffman_tree() {
+    // Build canonical Huffman codes as defined by JPEG (ISO/IEC 10918-1).
+    canonical_lookup_.clear();
+
+    uint32_t code = 0;
+    for (uint32_t len = 1; len <= 16; ++len) {
+        for (const auto &symbols_for_len = symbols_[len - 1];
+             const auto symbol: symbols_for_len) {
+            const uint32_t key = (len << 16U) | code;
+            canonical_lookup_[key] = symbol;
+            ++code;
+        }
+        code <<= 1U;
+    }
 }
 
 
@@ -122,7 +126,8 @@ std::string HuffmanTree::node_label(const HuffmanTreeNode *n) {
     return oss.str();
 }
 
-void HuffmanTree::print_tree_sideways(const HuffmanTreeNode *node, const std::string &prefix, bool is_left_child) {
+void HuffmanTree::print_tree_sideways(const HuffmanTreeNode *node, const std::string &prefix,
+                                      const bool is_left_child) {
     if (!node) return;
 
     print_tree_sideways(node->get_right(), prefix + (is_left_child ? "│   " : "    "), false);

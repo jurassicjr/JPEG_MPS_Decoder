@@ -10,4 +10,6 @@ add_executable(
         src/main/domain/entities/HuffmanTreeNode.cpp
         src/main/domain/entities/HuffmanTreeNode.h
         src/main/domain/entities/HuffmanTree.cpp
-        src/main/domain/entities/HuffmanTree.h)
+        src/main/domain/entities/HuffmanTree.h
+        src/main/domain/entities/BitStream.cpp
+        src/main/domain/entities/BitStream.h)
