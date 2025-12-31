@@ -92,6 +92,9 @@ namespace Main {
          */
         void decode_start_of_scan(std::ifstream *ifs);
 
+        static std::array<int16_t, 256> generate_color_conversion_tables(
+            bool grayscale, std::array<int16_t, 256> &cb_to_b_delta, std::array<int16_t, 256 * 256> &cbcr_to_g_delta);
+
         [[nodiscard]] const HuffmanTree *find_huffman_table(uint8_t table_class, uint8_t table_id) const;
 
         [[nodiscard]] FrameComponent *find_frame_component(uint8_t component_id);

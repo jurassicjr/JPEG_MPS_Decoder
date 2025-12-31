@@ -20,10 +20,10 @@
 namespace Main {
     namespace {
         constexpr std::array<uint8_t, 64> zigzag_to_natural = {
-            0,  1,  8,  16, 9,  2,  3,  10,
-            17, 24, 32, 25, 18, 11, 4,  5,
+            0, 1, 8, 16, 9, 2, 3, 10,
+            17, 24, 32, 25, 18, 11, 4, 5,
             12, 19, 26, 33, 40, 48, 41, 34,
-            27, 20, 13, 6,  7,  14, 21, 28,
+            27, 20, 13, 6, 7, 14, 21, 28,
             35, 42, 49, 56, 57, 50, 43, 36,
             29, 22, 15, 23, 30, 37, 44, 51,
             58, 59, 52, 45, 38, 31, 39, 46,
@@ -98,7 +98,11 @@ namespace Main {
 
     int Application::run(char *filePath) {
         try {
+            const auto start = std::chrono::high_resolution_clock::now();
             load_image(&filePath[0]);
+            const auto end = std::chrono::high_resolution_clock::now();
+            std::chrono::duration<double> elapsed_seconds = end - start;
+            std::cout << "Elapsed time: " << elapsed_seconds.count() << " seconds." << std::endl;
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "Decoder error: " << e.what() << std::endl;
@@ -109,7 +113,7 @@ namespace Main {
     uint16_t Application::read_u16_value(std::ifstream *ifs) {
         uint16_t value = 0;
         if (!ifs->read(reinterpret_cast<char *>(&value), sizeof(value))) {
-            throw std::runtime_error("Failed to read u16" );
+            throw std::runtime_error("Failed to read u16");
         }
         return std::byteswap(value);
     }
@@ -117,7 +121,7 @@ namespace Main {
     uint16_t Application::read_segment_payload_length(std::ifstream *ifs) {
         const auto length_including_self = read_u16_value(ifs);
         if (length_including_self < 2) {
-            throw std::runtime_error("Invalid JPEG segment length" );
+            throw std::runtime_error("Invalid JPEG segment length");
         }
         return static_cast<uint16_t>(length_including_self - 2);
     }
@@ -151,9 +155,9 @@ namespace Main {
                     throw std::runtime_error("DQT: truncated 16-bit table");
                 }
                 for (size_t i = 0; i < 64; ++i) {
-                    const uint16_t v = static_cast<uint16_t>(payload[pos] << 8U) | payload[pos + 1];
+                    const uint16_t value = static_cast<uint16_t>(payload[pos] << 8U) | payload[pos + 1];
                     pos += 2;
-                    table[zigzag_to_natural[i]] = v;
+                    table[zigzag_to_natural[i]] = value;
                 }
             } else {
                 throw std::runtime_error("DQT: invalid precision");
@@ -176,7 +180,7 @@ namespace Main {
                 throw std::runtime_error("DHT: truncated header");
             }
             const auto ht_information = dht[counter++];
-            const auto table_class = static_cast<uint8_t>((ht_information >> 4) & 0x0F);
+            const auto table_class = static_cast<uint8_t>(ht_information >> 4 & 0x0F);
             const auto table_id = static_cast<uint8_t>(ht_information & 0x0F);
 
             unsigned int elements_count = 0;
@@ -238,59 +242,29 @@ namespace Main {
             if (counter + 3 > sof.size()) {
                 throw std::runtime_error("SOF0: truncated component specification");
             }
-            FrameComponent c;
-            c.id = sof[counter++];
+            FrameComponent frame_component;
+            frame_component.id = sof[counter++];
             const auto sampling = sof[counter++];
-            c.horizontal_sampling = static_cast<uint8_t>((sampling >> 4) & 0x0F);
-            c.vertical_sampling = static_cast<uint8_t>(sampling & 0x0F);
-            c.quantization_table_id = sof[counter++];
+            frame_component.horizontal_sampling = static_cast<uint8_t>(sampling >> 4 & 0x0F);
+            frame_component.vertical_sampling = static_cast<uint8_t>(sampling & 0x0F);
+            frame_component.quantization_table_id = sof[counter++];
 
-            max_horizontal_sampling_ = std::max(max_horizontal_sampling_, c.horizontal_sampling);
-            max_vertical_sampling_ = std::max(max_vertical_sampling_, c.vertical_sampling);
+            max_horizontal_sampling_ = std::max(max_horizontal_sampling_, frame_component.horizontal_sampling);
+            max_vertical_sampling_ = std::max(max_vertical_sampling_, frame_component.vertical_sampling);
 
-            frame_components_.push_back(c);
+            frame_components_.push_back(frame_component);
         }
     }
 
-    void Application::decode_start_of_scan(std::ifstream *ifs) {
-        const uint16_t sos_header_len = read_segment_payload_length(ifs);
-
-        std::vector<uint8_t> sos_header(sos_header_len);
-        if (!ifs->read(reinterpret_cast<char *>(sos_header.data()), sos_header_len)) {
-            throw std::runtime_error("Failed to read SOS header payload.");
-        }
-
-        if (sos_header.size() < 2) {
-            throw std::runtime_error("SOS: header too small");
-        }
-
-        const auto scan_components = sos_header[0];
-        size_t pos = 1;
-        for (uint8_t i = 0; i < scan_components; ++i) {
-            if (pos + 2 > sos_header.size()) {
-                throw std::runtime_error("SOS: truncated component selectors");
-            }
-            const auto component_id = sos_header[pos++];
-            const auto table_selectors = sos_header[pos++];
-            const auto dc_id = static_cast<uint8_t>((table_selectors >> 4) & 0x0F);
-            const auto ac_id = static_cast<uint8_t>(table_selectors & 0x0F);
-
-            auto *component = find_frame_component(component_id);
-            if (component == nullptr) {
-                throw std::runtime_error("SOS: unknown component id");
-            }
-            component->dc_huffman_table_id = dc_id;
-            component->ac_huffman_table_id = ac_id;
-        }
-
-        // Skip Ss, Se, Ah/Al (baseline expects 0,63,0).
+    static std::vector<uint8_t> extract_sos_entropy(std::ifstream *ifs, const std::vector<uint8_t> &sos_header,
+                                                    size_t &pos) {
         if (pos + 3 > sos_header.size()) {
             throw std::runtime_error("SOS: missing spectral selection");
         }
-        const auto ss = sos_header[pos++];
-        const auto se = sos_header[pos++];
-        const auto ahal = sos_header[pos++];
-        if (ss != 0 || se != 63 || ahal != 0) {
+        const auto start_of_spectral = sos_header[pos++];
+        const auto spectral_end = sos_header[pos++];
+        const auto ahal = sos_header[pos++]; // Successive Approximation bit high and low
+        if (start_of_spectral != 0 || spectral_end != 63 || ahal != 0) {
             throw std::runtime_error("Only baseline sequential SOS is supported");
         }
 
@@ -338,6 +312,66 @@ namespace Main {
             }
             break;
         }
+        return sos_entropy;
+    }
+
+    std::array<int16_t, 256> Application::generate_color_conversion_tables(
+        const bool grayscale, std::array<int16_t, 256> &cb_to_b_delta,
+        std::array<int16_t, 256 * 256> &cbcr_to_g_delta) {
+        std::array<int16_t, 256> cr_to_r_delta{};
+        cb_to_b_delta = {};
+        cbcr_to_g_delta = {};
+        if (!grayscale) {
+            for (int cr = 0; cr < 256; ++cr) {
+                const double cr_s = static_cast<double>(cr) - 128.0;
+                cr_to_r_delta[static_cast<size_t>(cr)] = static_cast<int16_t>(std::lround(1.402 * cr_s));
+            }
+            for (int cb = 0; cb < 256; ++cb) {
+                const double cb_s = static_cast<double>(cb) - 128.0;
+                cb_to_b_delta[static_cast<size_t>(cb)] = static_cast<int16_t>(std::lround(1.772 * cb_s));
+                for (int cr = 0; cr < 256; ++cr) {
+                    const double cr_s = static_cast<double>(cr) - 128.0;
+                    const auto idx = static_cast<size_t>(cb) * 256U + static_cast<size_t>(cr);
+                    cbcr_to_g_delta[idx] = static_cast<int16_t>(std::lround(-0.344136 * cb_s - 0.714136 * cr_s));
+                }
+            }
+        }
+        return cr_to_r_delta;
+    }
+
+    void Application::decode_start_of_scan(std::ifstream *ifs) {
+        const uint16_t sos_header_len = read_segment_payload_length(ifs);
+
+        std::vector<uint8_t> sos_header(sos_header_len);
+        if (!ifs->read(reinterpret_cast<char *>(sos_header.data()), sos_header_len)) {
+            throw std::runtime_error("Failed to read SOS header payload.");
+        }
+
+        if (sos_header.size() < 2) {
+            throw std::runtime_error("SOS: header too small");
+        }
+
+        const auto scan_components = sos_header[0];
+        size_t pos = 1;
+        for (uint8_t i = 0; i < scan_components; ++i) {
+            if (pos + 2 > sos_header.size()) {
+                throw std::runtime_error("SOS: truncated component selectors");
+            }
+            const auto component_id = sos_header[pos++];
+            const auto table_selectors = sos_header[pos++];
+            const auto dc_id = static_cast<uint8_t>(table_selectors >> 4 & 0x0F);
+            const auto ac_id = static_cast<uint8_t>(table_selectors & 0x0F);
+
+            auto *component = find_frame_component(component_id);
+            if (component == nullptr) {
+                throw std::runtime_error("SOS: unknown component id");
+            }
+            component->dc_huffman_table_id = dc_id;
+            component->ac_huffman_table_id = ac_id;
+        }
+
+        // Skip Ss, Se, Ah/Al (baseline expects 0,63,0).
+        std::vector<uint8_t> sos_entropy = extract_sos_entropy(ifs, sos_header, pos);
         auto bit_stream = std::make_unique<BitStream>(sos_entropy);
 
         const auto mcu_width = static_cast<uint16_t>(max_horizontal_sampling_ * 8);
@@ -349,8 +383,13 @@ namespace Main {
         uint8_t expected_restart_marker = 0;
 
         std::vector<uint8_t> output;
-        const bool grayscale = (num_components_ == 1);
+        const bool grayscale = num_components_ == 1;
         output.resize(static_cast<size_t>(width_) * height_ * (grayscale ? 1U : 3U));
+
+        std::array<int16_t, 256> cb_to_b_delta{};
+        std::array<int16_t, 256 * 256> cbcr_to_g_delta{};
+        std::array<int16_t, 256> cr_to_r_delta = generate_color_conversion_tables(
+            grayscale, cb_to_b_delta, cbcr_to_g_delta);
 
         const auto index_for_component_id = [&](const uint8_t component_id) -> std::optional<size_t> {
             for (size_t i = 0; i < frame_components_.size(); ++i) {
@@ -364,7 +403,8 @@ namespace Main {
         const auto y_index = index_for_component_id(1).value_or(0);
         const auto cb_index = index_for_component_id(2).value_or(1);
         const auto cr_index = index_for_component_id(3).value_or(2);
-        if (!grayscale && (y_index >= frame_components_.size() || cb_index >= frame_components_.size() || cr_index >= frame_components_.size())) {
+        if (!grayscale && (y_index >= frame_components_.size() || cb_index >= frame_components_.size() || cr_index >=
+                           frame_components_.size())) {
             throw std::runtime_error("Could not map Y/Cb/Cr components");
         }
 
@@ -384,24 +424,26 @@ namespace Main {
                 buffers.reserve(frame_components_.size());
 
                 for (const auto &comp: frame_components_) {
-                    ComponentBuffer b;
-                    b.component = &comp;
-                    b.width = static_cast<uint16_t>(comp.horizontal_sampling * 8);
-                    b.height = static_cast<uint16_t>(comp.vertical_sampling * 8);
-                    b.samples.resize(static_cast<size_t>(b.width) * b.height);
-                    buffers.push_back(std::move(b));
+                    ComponentBuffer component_buffer;
+                    component_buffer.component = &comp;
+                    component_buffer.width = static_cast<uint16_t>(comp.horizontal_sampling * 8);
+                    component_buffer.height = static_cast<uint16_t>(comp.vertical_sampling * 8);
+                    component_buffer.samples.resize(
+                        static_cast<size_t>(component_buffer.width) * component_buffer.height);
+                    buffers.push_back(std::move(component_buffer));
                 }
 
-                for (size_t ci = 0; ci < frame_components_.size(); ++ci) {
-                    const auto &comp = frame_components_[ci];
-                    auto &buf = buffers[ci];
+                for (size_t component_index = 0; component_index < frame_components_.size(); ++component_index) {
+                    const auto &comp = frame_components_[component_index];
+                    auto &buf = buffers[component_index];
 
                     const auto *dc_table = find_huffman_table(0, comp.dc_huffman_table_id);
                     const auto *ac_table = find_huffman_table(1, comp.ac_huffman_table_id);
                     if (dc_table == nullptr || ac_table == nullptr) {
                         throw std::runtime_error("Missing Huffman table for component");
                     }
-                    if (comp.quantization_table_id > 3 || !quantization_tables_[comp.quantization_table_id].has_value()) {
+                    if (comp.quantization_table_id > 3 || !quantization_tables_[comp.quantization_table_id].
+                        has_value()) {
                         throw std::runtime_error("Missing quantization table for component");
                     }
                     const auto &qtable = quantization_tables_[comp.quantization_table_id].value();
@@ -413,39 +455,40 @@ namespace Main {
 
                             const auto dc_size = dc_table->decode_symbol(*bit_stream);
                             const auto dc_diff = receive_extend(*bit_stream, dc_size);
-                            const auto dc = previous_dc[ci] + dc_diff;
-                            previous_dc[ci] = dc;
+                            const auto dc = previous_dc[component_index] + dc_diff;
+                            previous_dc[component_index] = dc;
 
-                            std::array<int16_t, 64> zz{};
-                            zz.fill(0);
-                            zz[0] = static_cast<int16_t>(dc);
+                            std::array<int16_t, 64> quantized_values{};
+                            quantized_values.fill(0);
+                            quantized_values[0] = static_cast<int16_t>(dc);
 
-                            int k = 1;
-                            while (k < 64) {
-                                const auto rs = ac_table->decode_symbol(*bit_stream);
-                                if (rs == 0x00) {
+                            int zigzag_idx = 1;
+                            while (zigzag_idx < 64) {
+                                const auto run_length_symbol = ac_table->decode_symbol(*bit_stream);
+                                if (run_length_symbol == 0x00) {
                                     break;
                                 }
-                                const auto run = static_cast<uint8_t>((rs >> 4) & 0x0F);
-                                const auto size = static_cast<uint8_t>(rs & 0x0F);
+                                const auto run = static_cast<uint8_t>(run_length_symbol >> 4 & 0x0F);
+                                const auto size = static_cast<uint8_t>(run_length_symbol & 0x0F);
 
-                                if (rs == 0xF0) {
-                                    k += 16;
+                                if (run_length_symbol == 0xF0) {
+                                    zigzag_idx += 16;
                                     continue;
                                 }
 
-                                k += run;
-                                if (k >= 64) {
+                                zigzag_idx += run;
+                                if (zigzag_idx >= 64) {
                                     throw std::runtime_error("AC decode overflow");
                                 }
                                 const auto ac = receive_extend(*bit_stream, size);
-                                zz[k] = ac;
-                                ++k;
+                                quantized_values[zigzag_idx] = ac;
+                                ++zigzag_idx;
                             }
 
                             for (int i = 0; i < 64; ++i) {
                                 const auto idx = zigzag_to_natural[i];
-                                coeffs[idx] = static_cast<int32_t>(zz[i]) * static_cast<int32_t>(qtable[idx]);
+                                coeffs[idx] = static_cast<int32_t>(quantized_values[i]) * static_cast<int32_t>(qtable[
+                                                  idx]);
                             }
 
                             const auto block = idct_8x8(coeffs);
@@ -463,41 +506,100 @@ namespace Main {
                 const uint16_t mcu_origin_x = mx * mcu_width;
                 const uint16_t mcu_origin_y = my * mcu_height;
 
-                const auto sample_component = [&](const ComponentBuffer &b, const uint16_t x, const uint16_t y) -> uint8_t {
-                    const auto sx = static_cast<uint16_t>((static_cast<uint32_t>(x) * b.width) / mcu_width);
-                    const auto sy = static_cast<uint16_t>((static_cast<uint32_t>(y) * b.height) / mcu_height);
-                    return b.samples[static_cast<size_t>(sy) * b.width + sx];
+                const auto remaining_x = (mcu_origin_x < width_) ? (static_cast<uint32_t>(width_) - mcu_origin_x) : 0U;
+                const auto remaining_y = (mcu_origin_y < height_)
+                                             ? (static_cast<uint32_t>(height_) - mcu_origin_y)
+                                             : 0U;
+                const auto x_end = static_cast<uint16_t>(std::min<uint32_t>(mcu_width, remaining_x));
+                const auto y_end = static_cast<uint16_t>(std::min<uint32_t>(mcu_height, remaining_y));
+
+                const auto build_x_map = [&](const uint16_t component_width) {
+                    std::vector<uint16_t> map_x(mcu_width);
+                    for (uint16_t x = 0; x < mcu_width; ++x) {
+                        map_x[x] = static_cast<uint16_t>((static_cast<uint32_t>(x) * component_width) / mcu_width);
+                    }
+                    return map_x;
                 };
 
-                for (uint16_t y = 0; y < mcu_height; ++y) {
-                    const auto py = static_cast<uint16_t>(mcu_origin_y + y);
-                    if (py >= height_) break;
-                    for (uint16_t x = 0; x < mcu_width; ++x) {
-                        const auto px = static_cast<uint16_t>(mcu_origin_x + x);
-                        if (px >= width_) break;
+                const auto build_y_map = [&](const uint16_t component_height) {
+                    std::vector<uint16_t> map_y(mcu_height);
+                    for (uint16_t y = 0; y < mcu_height; ++y) {
+                        map_y[y] = static_cast<uint16_t>((static_cast<uint32_t>(y) * component_height) / mcu_height);
+                    }
+                    return map_y;
+                };
 
-                        if (grayscale) {
-                            const auto yv = sample_component(buffers[0], x, y);
-                            output[static_cast<size_t>(py) * width_ + px] = yv;
-                            continue;
+                const auto build_row_offsets = [&](const uint16_t component_width, const std::vector<uint16_t> &map_y) {
+                    std::vector<size_t> row_offsets(mcu_height);
+                    for (uint16_t y = 0; y < mcu_height; ++y) {
+                        row_offsets[y] = static_cast<size_t>(map_y[y]) * component_width;
+                    }
+                    return row_offsets;
+                };
+
+                auto *const out = output.data();
+
+                if (grayscale) {
+                    const auto &y_buf = buffers[0];
+                    const auto y_map_x = build_x_map(y_buf.width);
+                    const auto y_map_y = build_y_map(y_buf.height);
+                    const auto y_row_offsets = build_row_offsets(y_buf.width, y_map_y);
+                    const auto *const y_samples = y_buf.samples.data();
+
+                    for (uint16_t y = 0; y < y_end; ++y) {
+                        const auto py = static_cast<uint16_t>(mcu_origin_y + y);
+                        const auto out_row_base = static_cast<size_t>(py) * width_ + mcu_origin_x;
+                        const auto y_row = y_row_offsets[y];
+                        for (uint16_t x = 0; x < x_end; ++x) {
+                            const auto yv = y_samples[y_row + static_cast<size_t>(y_map_x[x])];
+                            out[out_row_base + x] = yv;
                         }
+                    }
+                } else {
+                    const auto &y_buf = buffers[y_index];
+                    const auto &cb_buf = buffers[cb_index];
+                    const auto &cr_buf = buffers[cr_index];
 
-                        const auto yv = sample_component(buffers[y_index], x, y);
-                        const auto cb = sample_component(buffers[cb_index], x, y);
-                        const auto cr = sample_component(buffers[cr_index], x, y);
+                    const auto y_map_x = build_x_map(y_buf.width);
+                    const auto y_map_y = build_y_map(y_buf.height);
+                    const auto y_row_offsets = build_row_offsets(y_buf.width, y_map_y);
 
-                        const auto yy = static_cast<double>(yv);
-                        const double cb_s = static_cast<double>(cb) - 128.0;
-                        const double cr_s = static_cast<double>(cr) - 128.0;
+                    const auto cb_map_x = build_x_map(cb_buf.width);
+                    const auto cb_map_y = build_y_map(cb_buf.height);
+                    const auto cb_row_offsets = build_row_offsets(cb_buf.width, cb_map_y);
 
-                        const int r = static_cast<int>(std::lround(yy + 1.402 * cr_s));
-                        const int g = static_cast<int>(std::lround(yy - 0.344136 * cb_s - 0.714136 * cr_s));
-                        const int b = static_cast<int>(std::lround(yy + 1.772 * cb_s));
+                    const auto cr_map_x = build_x_map(cr_buf.width);
+                    const auto cr_map_y = build_y_map(cr_buf.height);
+                    const auto cr_row_offsets = build_row_offsets(cr_buf.width, cr_map_y);
 
-                        const auto out_index = (static_cast<size_t>(py) * width_ + px) * 3U;
-                        output[out_index + 0] = clamp_to_u8(r);
-                        output[out_index + 1] = clamp_to_u8(g);
-                        output[out_index + 2] = clamp_to_u8(b);
+                    const auto *const y_samples = y_buf.samples.data();
+                    const auto *const cb_samples = cb_buf.samples.data();
+                    const auto *const cr_samples = cr_buf.samples.data();
+
+                    for (uint16_t y = 0; y < y_end; ++y) {
+                        const auto py = static_cast<uint16_t>(mcu_origin_y + y);
+                        const auto out_row_base = (static_cast<size_t>(py) * width_ + mcu_origin_x) * 3U;
+
+                        const auto y_row = y_row_offsets[y];
+                        const auto cb_row = cb_row_offsets[y];
+                        const auto cr_row = cr_row_offsets[y];
+
+                        for (uint16_t x = 0; x < x_end; ++x) {
+                            const uint8_t yv = y_samples[y_row + static_cast<size_t>(y_map_x[x])];
+                            const uint8_t cb = cb_samples[cb_row + static_cast<size_t>(cb_map_x[x])];
+                            const uint8_t cr = cr_samples[cr_row + static_cast<size_t>(cr_map_x[x])];
+
+                            const int yy = static_cast<int>(yv);
+                            const int r = yy + cr_to_r_delta[static_cast<size_t>(cr)];
+                            const int g = yy + cbcr_to_g_delta[
+                                              static_cast<size_t>(cb) * 256U + static_cast<size_t>(cr)];
+                            const int b = yy + cb_to_b_delta[static_cast<size_t>(cb)];
+
+                            const auto out_index = out_row_base + static_cast<size_t>(x) * 3U;
+                            out[out_index + 0] = clamp_to_u8(r);
+                            out[out_index + 1] = clamp_to_u8(g);
+                            out[out_index + 2] = clamp_to_u8(b);
+                        }
                     }
                 }
 
@@ -509,13 +611,12 @@ namespace Main {
                     if (ff != 0xFF || rst < 0xD0 || rst > 0xD7) {
                         throw std::runtime_error("Expected restart marker (RSTn) after restart interval");
                     }
-                    const auto rst_index = static_cast<uint8_t>(rst - 0xD0);
-                    if (rst_index != expected_restart_marker) {
-                        // Some encoders may not strictly follow sequence checks; keep decoding but resync expectation.
+                    if (const auto rst_index = static_cast<uint8_t>(rst - 0xD0); rst_index != expected_restart_marker) {
+                        // Some encoders may not strictly follow sequence checks; keep decoding but resync expectation. should be test
                         expected_restart_marker = rst_index;
                     }
                     expected_restart_marker = static_cast<uint8_t>((expected_restart_marker + 1) & 0x07);
-                    std::fill(previous_dc.begin(), previous_dc.end(), 0);
+                    std::ranges::fill(previous_dc, 0);
                 }
             }
         }
@@ -523,7 +624,7 @@ namespace Main {
         if (input_file_path_.empty()) {
             throw std::runtime_error("Missing input file path for output");
         }
-        std::filesystem::path out_path = std::filesystem::path(input_file_path_);
+        auto out_path = std::filesystem::path(input_file_path_);
         out_path.replace_extension(grayscale ? ".pgm" : ".ppm");
 
         std::ofstream ofs{out_path, std::ios::binary};
@@ -542,27 +643,19 @@ namespace Main {
     }
 
     const HuffmanTree *Application::find_huffman_table(const uint8_t table_class, const uint8_t table_id) const {
-        for (const auto *t: huffman_tables_) {
-            if (t != nullptr && t->get_table_class() == table_class && t->get_table_id() == table_id) {
-                return t;
+        for (const auto *huffman_tree: huffman_tables_) {
+            if (huffman_tree != nullptr && huffman_tree->get_table_class() == table_class && huffman_tree->
+                get_table_id() == table_id) {
+                return huffman_tree;
             }
         }
         return nullptr;
     }
 
     Application::FrameComponent *Application::find_frame_component(const uint8_t component_id) {
-        for (auto &c: frame_components_) {
-            if (c.id == component_id) {
-                return &c;
-            }
-        }
-        return nullptr;
-    }
-
-    const Application::FrameComponent *Application::find_frame_component(const uint8_t component_id) const {
-        for (const auto &c: frame_components_) {
-            if (c.id == component_id) {
-                return &c;
+        for (auto &frame_component: frame_components_) {
+            if (frame_component.id == component_id) {
+                return &frame_component;
             }
         }
         return nullptr;
@@ -570,14 +663,12 @@ namespace Main {
 
     int16_t Application::receive_extend(BitStream &bit_stream, const uint8_t size) {
         if (size == 0) return 0;
-        const auto v = static_cast<int32_t>(bit_stream.get_bits(size));
-        const auto vt = static_cast<int32_t>(1U << (size - 1U));
-        if (v >= vt) {
-            return static_cast<int16_t>(v);
+        const auto extracted_bits = static_cast<int32_t>(bit_stream.get_bits(size));
+        if (const auto value_threshold = static_cast<int32_t>(1U << (size - 1U)); extracted_bits >= value_threshold) {
+            return static_cast<int16_t>(extracted_bits);
         }
-        return static_cast<int16_t>(v - ((1U << size) - 1U));
+        return static_cast<int16_t>(extracted_bits - ((1U << size) - 1U));
     }
-
 
 
     void Application::load_image(char *filePath) {

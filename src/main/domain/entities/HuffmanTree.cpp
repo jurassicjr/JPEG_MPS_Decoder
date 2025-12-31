@@ -76,10 +76,10 @@ uint8_t HuffmanTree::get_table_id() const {
 }
 
 uint8_t HuffmanTree::decode_symbol(BitStream &bit_stream) const {
-    uint32_t code = 0;
+    uint32_t code = 0x0;
     for (uint32_t len = 1; len <= 16; ++len) {
-        code = (code << 1U) | bit_stream.get_bit();
-        const uint32_t key = (len << 16U) | code;
+        code = code << 1U | bit_stream.get_bit();
+        const uint32_t key = len << 16U | code;
         if (const auto it = canonical_lookup_.find(key); it != canonical_lookup_.end()) {
             return it->second;
         }
@@ -91,11 +91,11 @@ void HuffmanTree::construct_huffman_tree() {
     // Build canonical Huffman codes as defined by JPEG (ISO/IEC 10918-1).
     canonical_lookup_.clear();
 
-    uint32_t code = 0;
+    uint32_t code = 0x0;
     for (uint32_t len = 1; len <= 16; ++len) {
         for (const auto &symbols_for_len = symbols_[len - 1];
              const auto symbol: symbols_for_len) {
-            const uint32_t key = (len << 16U) | code;
+            const uint32_t key = len << 16U | code;
             canonical_lookup_[key] = symbol;
             ++code;
         }
