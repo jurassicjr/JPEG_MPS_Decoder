@@ -104,6 +104,8 @@ namespace Main {
 
         static int16_t receive_extend(BitStream &bit_stream, uint8_t size);
 
+        void reset_image_state();
+
         void load_image(char *filePath);
     };
 }

@@ -692,8 +692,7 @@ namespace Main {
     }
 
 
-    void Application::load_image(char *filePath) {
-        // Reset per-image state so stale pointers/tables from a previous decode can't leak into the next one.
+    void Application::reset_image_state() {
         huffman_tables_.clear();
         dc_tables_.fill(nullptr);
         ac_tables_.fill(nullptr);
@@ -707,6 +706,10 @@ namespace Main {
         max_horizontal_sampling_ = 1;
         max_vertical_sampling_ = 1;
         restart_interval_ = 0;
+    }
+
+    void Application::load_image(char *filePath) {
+        reset_image_state();
 
         input_file_path_ = filePath;
         std::cout << filePath << std::endl;
