@@ -16,9 +16,11 @@ namespace Main {
          *
          * Loads a JPEG image from the disk, decodes it (baseline sequential only),
          * and writes a PPM/PGM file next to the input.
+         * @param filePath Path to the JPEG file
+         * @param parallel_mode If true, uses CPU parallelization for decoding
          * @authors Alexandre Marinho de Souza Júnior, Felipe Alfredo Nack
          */
-        int run(char *filePath);
+        int run(char *filePath, bool parallel_mode = false);
 
     private:
         /**
@@ -92,6 +94,14 @@ namespace Main {
          */
         void decode_start_of_scan(std::ifstream *ifs);
 
+        /**
+         * @brief Parallel version of decode_start_of_scan using CPU parallelization.
+         *
+         * Uses OpenMP to parallelize IDCT and color conversion operations.
+         * @authors Alexandre Marinho de Souza Júnior, Felipe Alfredo Nack
+         */
+        void decode_start_of_scan_parallel(std::ifstream *ifs);
+
         static std::array<int16_t, 256> generate_color_conversion_tables(
             bool grayscale, std::array<int16_t, 256> &cb_to_b_delta, std::array<int16_t, 256 * 256> &cbcr_to_g_delta);
 
@@ -103,6 +113,6 @@ namespace Main {
 
         static int16_t receive_extend(BitStream &bit_stream, uint8_t size);
 
-        void load_image(char *filePath);
+        void load_image(char *filePath, bool parallel_mode = false);
     };
 }
